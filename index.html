@@ -76,7 +76,7 @@
     <p><b>Przetrwanie:</b> <kbd>Shift</kbd> (VR: wciśnij lewą gałkę) – sprint, zużywa kondycję. <kbd>F</kbd> – latarka, <kbd>T</kbd> (VR: wciśnij prawą gałkę) – flara. Teleporty ma tylko administrator.</p>
     <p><b>Hałas:</b> sprint, auto, klakson i mówienie przez mikrofon ściągają goniących z daleka. <kbd>C</kbd> / <kbd>Ctrl</kbd> (VR: kucnij naprawdę) – skradanie. <kbd>V</kbd> lub przycisk w prawym górnym rogu – mikrofon.</p>
   </details>
-  <p class="note">Rekonstrukcja poglądowa: teren generowany proceduralnie, budynki rozmieszczone w przybliżeniu wg publicznych opisów i zdjęć lotniczych. Wnętrza i kasyno są wymyślone. Postacie są fikcyjne. Automaty grają na wirtualne żetony.</p>
+  <p class="note">Rekonstrukcja poglądowa: obrys wyspy, plaże, staw, drogi, las i rozmieszczenie budynków odwzorowane ze zdjęcia satelitarnego; rzeźba terenu przybliżona. Wnętrza i kasyno są wymyślone. Postacie są fikcyjne. Automaty grają na wirtualne żetony.</p>
 </div>
 
 <script type="module">
@@ -111,9 +111,17 @@ const store = {
   set(k, v) { if (STORY && !KEEP.has(k)) { memStore.set(k, v); return; } try { localStorage.setItem(k, v); } catch (e) { } }
 };
 
-// ================= geografia (1 j. = 1 m, x = wschód, -z = północ) =================
-const LSJ  = { x: 0, z: 0, a: 390, b: 235, rot: -0.18, rough: 0.25, f: 0.006, seed: 3.1, h: 28, depth: 28 };
-const LOBE = { x: 190, z: 140, a: 135, b: 100, rot: 0.5, rough: 0.2, f: 0.01, seed: 4.4 };
+// ================= geografia: Little Saint James 1:1 wg zdjęcia satelitarnego (1 j. = 1 m, x = wschód, -z = północ) =================
+// Obrys, plaże, staw, drogi, las i rozmieszczenie budynków obrysowane na zdjęciu (Google Maps 2026, piksele obrazu 1288 px),
+// skala dobrana do powierzchni wyspy 0,29 km². Rzeźba terenu jest przybliżona (wzgórza w miejscach z lasem na zboczach).
+const SATS = 0.71342, SATX = 666.0, SATY = 501.5;
+const SP = (px, py) => ({ x: (px - SATX) * SATS, z: (py - SATY) * SATS });
+const SPA = (px, py) => { const q = SP(px, py); return [q.x, q.z]; };
+const COAST = [[850,-12],[900,5],[950,40],[1000,80],[1040,120],[1060,160],[1020,200],[960,230],[920,262],[905,300],[900,350],[910,400],[940,445],[955,485],[950,520],[965,560],[985,600],[1005,632],[1040,660],[1080,670],[1120,665],[1150,690],[1165,740],[1180,800],[1210,850],[1222,905],[1222,965],[1200,1000],[1150,1015],[1100,1010],[1050,992],[1035,950],[1040,905],[1000,882],[950,872],[880,862],[830,850],[780,830],[740,800],[700,772],[650,752],[600,756],[560,785],[520,800],[480,812],[430,840],[400,868],[350,890],[300,912],[270,932],[200,917],[150,902],[115,880],[120,820],[130,760],[125,700],[130,640],[140,600],[150,560],[140,510],[130,450],[115,400],[110,375],[125,352],[150,332],[170,302],[200,285],[240,276],[290,290],[340,318],[400,334],[460,348],[520,350],[580,338],[640,314],[690,282],[720,242],[738,205],[758,175],[780,148],[800,118],[815,80],[832,38]].map(([a, b]) => SP(a, b));
+const HILLS = [[250,470,26,110],[430,520,30,110],[560,565,28,90],[495,640,32,70],[620,695,20,85],[790,615,30,105],[930,760,22,90],[1130,930,24,70],[860,300,15,90],[880,120,11,60],[300,820,18,80],[650,607,22,70]]
+  .map(([px, py, h, r]) => ({ ...SP(px, py), h, s: r * SATS }));
+const BEACH = [[[240,282],[340,318],[460,348],[580,338],[690,285]], [[950,480],[962,555],[1000,630]]].map(L => L.map(([a, b]) => SP(a, b)));
+const POND = { ...SP(225, 622), rx: 46 * SATS, rz: 50 * SATS };
 const GSJ  = { x: -520, z: -860, a: 700, b: 330, rot: 0.35, rough: 0.3, f: 0.003, seed: 7.7, h: 60, depth: 30 };
 const STT  = { x: -4300, z: -1100, a: 2800, b: 1300, rot: 0.12, rough: 0.3, f: 0.0008, seed: 1.9, h: 190, depth: 40 };
 const BOX = { w: 1200, d: 900 };
@@ -129,27 +137,68 @@ function islandH(ins, x, z, c) {
   if (ins > 0) return 1.0 * smooth(0, 0.04, ins) + c.h * Math.pow(smooth(0.02, 0.75, ins), 1.25) * (0.7 + 0.6 * fbm(x * 0.008 + c.seed, z * 0.008));
   return -(1.5 * smooth(0, 0.03, -ins) + c.depth * smooth(0.03, 0.5, -ins));
 }
-const TEMPLE = { x: 190, z: 140 };
-function hLSJraw(x, z) {
-  const ins = Math.max(blob(x, z, LSJ), blob(x, z, LOBE));
-  let h = islandH(ins, x, z, LSJ);
-  if (ins > 0) { const d2 = (x - TEMPLE.x) ** 2 + (z - TEMPLE.z) ** 2; h += 14 * Math.exp(-d2 / (2 * 70 * 70)) * smooth(0, 0.15, ins); }
+function segD(x, z, a, b) { const ux = b.x - a.x, uz = b.z - a.z, t = Math.max(0, Math.min(1, ((x - a.x) * ux + (z - a.z) * uz) / (ux * ux + uz * uz))); return Math.hypot(x - a.x - ux * t, z - a.z - uz * t); }
+// wysokość z odległości od brzegu (d > 0 = ląd): brzeg, plaże (szeroki płaski pas), wzgórza, niecka ze stawem
+function geoH(x, z, d) {
+  if (d <= 0) return -(1.5 * smooth(0, 6, -d) + 28 * smooth(6, 160, -d));
+  let H = 0; for (const k of HILLS) H = Math.max(H, k.h * Math.exp(-((x - k.x) ** 2 + (z - k.z) ** 2) / (2 * k.s * k.s)));
+  H *= 1.0 + 0.5 * fbm(x * 0.012 + 3.1, z * 0.012 - 1.7);
+  let bd = Infinity; for (const L of BEACH) for (let i = 0; i < L.length - 1; i++) bd = Math.min(bd, segD(x, z, L[i], L[i + 1]));
+  const bf = 1 - smooth(25, 60, bd), pe = Math.hypot((x - POND.x) / POND.rx, (z - POND.z) / POND.rz);
+  H *= smooth(1.0, 2.8, pe);
+  // poza plażami brzeg jest skalisty i stromy (jak na zdjęciu), na plażach szeroki płaski piasek
+  let h = 0.9 * smooth(0, 3, d) + 3 * smooth(2, 12, d) * (1 - bf) + 0.3 * smooth(3, 22, d) * bf + H * (smooth(4, 45, d) * (1 - bf) + smooth(22, 75, d) * bf);
+  if (pe < 1.35) h += (-1.8 - h) * (1 - smooth(0.85, 1.35, pe));
   return h;
 }
+// siatka 4 m: odległość od brzegu (ze znakiem) i wysokość, liczona raz przy starcie; potem tylko interpolacja
+const GEO = (() => {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const q of COAST) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); z0 = Math.min(z0, q.z); z1 = Math.max(z1, q.z); }
+  const c = 4, m = 180, gx = Math.floor((x0 - m) / c) * c, gz = Math.floor((z0 - m) / c) * c, nx = Math.ceil((x1 + m - gx) / c) + 1, nz = Math.ceil((z1 + m - gz) / c) + 1;
+  const n = COAST.length, D = new Float32Array(nx * nz), H = new Float32Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const x = gx + i * c, z = gz + j * c; let dm = Infinity, ins = false;
+    for (let k = 0; k < n; k++) {
+      const a = COAST[k], b = COAST[(k + 1) % n], ux = b.x - a.x, uz = b.z - a.z, wx = x - a.x, wz = z - a.z;
+      const t = Math.max(0, Math.min(1, (wx * ux + wz * uz) / (ux * ux + uz * uz))), ex = wx - ux * t, ez = wz - uz * t, dd = ex * ex + ez * ez;
+      if (dd < dm) dm = dd;
+      if ((a.z > z) !== (b.z > z) && x < a.x + (z - a.z) / uz * ux) ins = !ins;
+    }
+    const d = ins ? Math.sqrt(dm) : -Math.sqrt(dm); D[j * nx + i] = d; H[j * nx + i] = geoH(x, z, d);
+  }
+  return { x0, x1, z0, z1, gx, gz, c, nx, nz, D, H };
+})();
+function geoSample(A, x, z, out) {
+  const fx = (x - GEO.gx) / GEO.c, fz = (z - GEO.gz) / GEO.c;
+  if (!(fx >= 0 && fz >= 0 && fx < GEO.nx - 1 && fz < GEO.nz - 1)) return out;
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, k = j * GEO.nx + i;
+  return (A[k] * (1 - u) + A[k + 1] * u) * (1 - v) + (A[k + GEO.nx] * (1 - u) + A[k + GEO.nx + 1] * u) * v;
+}
+const distAt = (x, z) => geoSample(GEO.D, x, z, -300);
+function hLSJraw(x, z) { return geoSample(GEO.H, x, z, -29.5); }
+// gęstość lasu z satelity (siatka 12 m, 0–9)
+const DENS = { x0: -410.93, z0: -380.61, c: 12, nx: 69, nz: 64, s: '000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000120000000000000000000000000000000000000000000000000000000000021000000000000000000000000000000000000000000000000000000000000000014014100001100000000000000000000000000000000000000000000000000000000000333001000000000000000000000000000000000000000000000000000000000000055460100000000000000000000000000000000000000000000000000000000000000145474300000000000000000000000000000000000000000000000000000000000000025570300000000000000000000000000000000000000000000000000000000000004014404400000000000000000000000000000000000000000000000000000000000031401404310000000000000000000000000000000000000000000000000000000000440020210000000000000000000000000000000000000000000000000000000000002400251000000000000000000000000000000001100000000000000000000000000006004610000000000000000000000000000000012650000000000000000000000000061055100000000000000000000000000000000105100010001000000000000000046022357000000000000000000000000000000000000010423961121000000000001613500370400000010000000000000000000000000000004156876710100000000008669106052560000003000000000000000000000002300004615540366653742447657872400453031000010200000000000000000000000200000667668982697304670496294020054300000024200000000000000000000000000132103564758812771464583000000000000000003200000000000000000000000100141130014876699017546598003600400000000000000000000000000000000000000344003010578778560172449006500000000000000000000000000000000000000000034000000000788867006998584000010000001000000000000000000000000000000001000000000775544687449778000162000000000000000000000000000000000000000000000000066169789939785100201001400000000000000000000000000000000010000000000011611875558867003200063234120000000000000000000000000000001000000000000355706658961613100047600000130000000000000000000000000000000000000000000024338610076510011325000000000000000000000000000000542360000036000000011446000006420115486360000000000000000000000000000700050532028400000000112000001766565555718500000000000000000000000100300006484057500000000000000000548787653566161000000000000000000000002000008074057680000000000000000005775675955637310000000000000000000002000069360158630000000000000000000450254566665450000000000000000000002046788530641230000000000000000000000002425645363000000000000000000004430104035700000000000000000000000000001464200043140002000000000000022634688237600000000000000000000000000000010107415775022010000000000014234322715700000000000000000000000000000001004078714300000000000000103251557967650000000000000000000000000000000003558676400000000000000100020105521000000000000000000000000000000000000469700000000000000000010000615600000000000000000000000000000000000000000500000000000000000101000100000000000000000000000000000000000000002350300000100000000000010010000000000000000000000000000000000000000000140000000120000000000000122000000000000000000000000000000000000000000000000001661000000000000410000000000000000000000000000000000000000000000000000278600000000011000000000000000000000000000000000000000000000000000000056620000000000000100000000000000000000000000000000000000000000000000000120000000000000000000000000000000000000000000000000000000000000000001100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000' };
+function densAt(x, z) {
+  const fx = (x - DENS.x0) / DENS.c - 0.5, fz = (z - DENS.z0) / DENS.c - 0.5;
+  if (!(fx >= 0 && fz >= 0 && fx < DENS.nx - 1 && fz < DENS.nz - 1)) return -1;
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, g = (a, b) => DENS.s.charCodeAt((j + b) * DENS.nx + i + a) - 48;
+  return ((g(0, 0) * (1 - u) + g(1, 0) * u) * (1 - v) + (g(0, 1) * (1 - u) + g(1, 1) * u) * v) / 9;
+}
 
-// ================= miejsca (przybliżone) =================
+// ================= miejsca (wg zdjęcia satelitarnego) =================
 const S = {
-  compound: { x: -180, z: -25 }, main: { x: -170, z: -40 }, library: { x: -215, z: -15 }, pool: { x: -165, z: -8 },
-  g1: { x: -230, z: -60 }, g2: { x: -60, z: -130 }, g3: { x: 50, z: -120 }, g4: { x: -100, z: 70 },
-  util: { x: 110, z: -60 }, util2: { x: 140, z: -75 }, utilPad: { x: 125, z: -67 },
-  desal: { x: 60, z: 70 }, tennis: { x: 10, z: -50 }, temple: TEMPLE, heli: { x: 270, z: -40 }
+  compound: SP(880, 128), main: SP(885, 105), library: SP(932, 150), pool: SP(868, 152),
+  g1: SP(172, 380), g2: SP(495, 640), g3: SP(655, 487), g4: SP(938, 578),
+  util: SP(842, 285), util2: SP(828, 352), utilPad: SP(836, 318),
+  desal: SP(840, 398), tennis: SP(722, 308), temple: SP(268, 830), heli: SP(650, 607), lawn: SP(822, 446), se: SP(1105, 905)
 };
-for (const k in S) { const s = S[k]; let i = 0; while (hLSJraw(s.x, s.z) < 3 && i++ < 40) { s.x *= 0.96; s.z *= 0.96; } }
+for (const k in S) { const q = S[k]; let i = 0; while (hLSJraw(q.x, q.z) < 1.5 && i++ < 40) { q.x *= 0.97; q.z *= 0.97; } }
 const compoundY = hLSJraw(S.compound.x, S.compound.z);
 const PADS = [
-  [S.compound, 45], [S.g1, 14], [S.g2, 14], [S.g3, 14], [S.g4, 14], [S.utilPad, 30],
-  [S.desal, 12], [S.tennis, 24], [S.temple, 14], [S.heli, 20]
-].map(([s, r]) => ({ x: s.x, z: s.z, r, y: hLSJraw(s.x, s.z) }));
+  [S.compound, 45], [S.g1, 20], [S.g2, 14], [S.g3, 14], [S.g4, 14], [S.utilPad, 30],
+  [S.desal, 12], [S.tennis, 24], [S.temple, 14], [S.heli, 20], [S.lawn, 26], [S.se, 9]
+].map(([q, r]) => ({ x: q.x, z: q.z, r, y: hLSJraw(q.x, q.z) }));
 PADS.push({ x: S.main.x, z: S.main.z, r: 34, y: compoundY }, { x: S.library.x, z: S.library.z, r: 18, y: compoundY });
 
 function padW(x, z) { let w = 0; for (const p of PADS) { const d = Math.hypot(x - p.x, z - p.z); if (d < p.r) w = Math.max(w, 1 - smooth(p.r * 0.6, p.r, d)); } return w; }
@@ -162,7 +211,8 @@ const hOthers = (x, z) => Math.max(islandH(blob(x, z, GSJ), x, z, GSJ), islandH(
 const hNear = (x, z) => Math.max(hLSJ(x, z), hOthers(x, z), -45);
 const hFar = (x, z) => ((Math.abs(x) < BOX.w / 2 && Math.abs(z) < BOX.d / 2) || (Math.abs(x - GSJ.x) < 800 && Math.abs(z + 890) < 440)) ? -45 : Math.max(hLSJraw(x, z), hOthers(x, z), -45) - 0.3;
 
-let shoreX = -150; const dockZ = 40;
+// przystań: pomost na zachód w zatokę przy północnej plaży (jak na zdjęciu)
+const dockZ = SP(0, 205).z; let shoreX = SP(800, 0).x;
 while (hLSJ(shoreX, dockZ) > 0.3 && shoreX > -700) shoreX -= 2;
 const SPAWN = { x: shoreX + 8, z: dockZ, yaw: -Math.PI / 2 };
 
@@ -191,6 +241,7 @@ const WATER_LIMIT = -0.6, PR = 0.3;
 function resolve1(fx, fz, tx, tz) {
   const p = { x: tx, z: tz };
   for (let it = 0; it < 3; it++) for (const c of COLL) if (Math.abs(p.x - c.x) < c.hw + c.hd + 1 && Math.abs(p.z - c.z) < c.hw + c.hd + 1) pushRect(p, c, PR);
+  obsPush(p, PR);
   if (groundAt(p.x, p.z) < WATER_LIMIT) {
     if (groundAt(p.x, fz) >= WATER_LIMIT) return { x: p.x, z: fz };
     if (groundAt(fx, p.z) >= WATER_LIMIT) return { x: fx, z: p.z };
@@ -203,7 +254,7 @@ function resolve(fx, fz, tx, tz) {
   for (let i = 0; i < n; i++) { const r = resolve1(cx, cz, cx + sx, cz + sz); cx = r.x; cz = r.z; }
   return { x: cx, z: cz };
 }
-function blocked(x, z) { const p = { x, z }; for (const c of COLL) if (pushRect(p, c, 0.2)) return true; return false; }
+function blocked(x, z) { const p = { x, z }; for (const c of COLL) if (pushRect(p, c, 0.2)) return true; return obsSolid(x, z, 0.3); }
 
 // ================= scena =================
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -248,13 +299,16 @@ const C = {
   sand: new THREE.Color(0xe7d9a8), sandW: new THREE.Color(0xd8cc9a), deep: new THREE.Color(0x163f57), reef: new THREE.Color(0x40604a),
   dry: new THREE.Color(0x8c8a4b), lush: new THREE.Color(0x3d6a2c), rock: new THREE.Color(0x8b7f6c), lawn: new THREE.Color(0x77a346)
 };
+const clamp01 = v => Math.min(1, Math.max(0, v));
 function colorAt(h, slope, x, z, out, lawn) {
   if (h < 0.2) {
     const d = -h; out.copy(C.sandW).lerp(C.deep, smooth(0.5, 22, d));
     if (d > 1.5 && d < 14 && fbm(x * 0.02 + 5, z * 0.02) > 0.58) out.lerp(C.reef, 0.55);
   } else if (h < 1.8 && slope < 0.3) out.copy(C.sand);
   else {
-    out.copy(C.dry).lerp(C.lush, smooth(0.35, 0.65, fbm(x * 0.012, z * 0.012 + 9)));
+    const dn = densAt(x, z), fb = fbm(x * 0.012, z * 0.012 + 9);
+    out.copy(C.dry).lerp(C.lush, dn >= 0 ? clamp01(smooth(0.08, 0.5, dn) * 0.9 + (fb - 0.5) * 0.3) : smooth(0.35, 0.65, fb));
+    const dc = distAt(x, z); if (dc > 0 && dc < 8) out.lerp(C.rock, 0.5 * (1 - dc / 8));
     if (slope > 0.3) out.lerp(C.rock, smooth(0.3, 0.6, slope));
     if (lawn > 0) out.lerp(C.lawn, lawn);
   }
@@ -331,12 +385,19 @@ function road(pts) {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3)); g.setIndex(idx); g.computeVertexNormals();
   const m = new THREE.Mesh(g, roadMat); m.receiveShadow = true; world.add(m);
 }
-road([[shoreX + 8, dockZ], [-230, 30], [-170, 25], [-100, 10], [-20, -10], [60, -15], [150, -30], [S.heli.x - 20, S.heli.z]]);
-road([[60, -15], [100, 40], [150, 95], [S.temple.x - 10, S.temple.z - 10]]);
-road([[-170, 25], [-120, 55], [S.g4.x, S.g4.z - 12]]);
-road([[-100, 10], [-60, -80], [S.g2.x, S.g2.z + 18]]);
-road([[60, -15], [50, -40], [S.g3.x, S.g3.z + 15]]);
-road([[-230, 30], [S.g1.x, S.g1.z + 22]]);
+const RD = {
+  main: [[768,205],[792,236],[806,272],[812,320],[806,380],[792,420],[766,452],[736,482],[702,522],[672,560],[652,592]],
+  comp: [[768,205],[792,182],[826,155],[858,142]],
+  nw: [[636,596],[596,576],[540,548],[470,520],[400,488],[330,452],[270,422],[222,402],[188,388]],
+  sw: [[640,618],[590,642],[530,680],[470,718],[400,758],[340,790],[290,812]],
+  west: [[188,388],[168,450],[162,540],[160,640],[172,740],[222,800],[290,812]],
+  g2: [[560,660],[522,650]],
+  se: [[664,618],[740,656],[810,700],[868,748],[900,800],[960,830],[1040,852],[1088,880],[1105,900]],
+  east: [[664,596],[722,566],[800,556],[870,566],[926,576]],
+  lawn: [[752,468],[786,462],[812,450]],
+  g3: [[690,535],[668,505]]
+};
+for (const k in RD) road(RD[k].map(([a, b]) => SPA(a, b)));
 
 // ================= budynki =================
 const matCache = {};
@@ -453,6 +514,9 @@ for (let i = 0; i < 3; i++) {
   const t = add(new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 6, 16), lam(0xe8e8e8))); t.position.set(tx, hLSJ(tx, tz) + 3, tz);
   COLL.push({ x: tx, z: tz, hw: 3, hd: 3, rot: 0 });
 }
+flat(S.lawn.x, S.lawn.z, 40, 26, 0.12, 0x6f9c3f, 0.2); building(S.lawn.x + 14, S.lawn.z - 9, 8, 6, 3.5, 0.2, 0xf1ebdd, 0x5b6770);
+building(S.se.x, S.se.z, 9, 7, 3.5, 0.3);
+flat(S.g1.x - 13, S.g1.z - 4, 13, 7, 0.3, 0xe9e2d0); flat(S.g1.x - 13, S.g1.z - 4, 10, 4.6, 0.36, 0x3ec6e0, 0, 0.02);
 flat(S.tennis.x, S.tennis.z, 36, 18, 0.3, 0x2f7d6d, 0.05);
 flat(S.tennis.x, S.tennis.z, 24, 11, 0.38, 0x3b6fa6, 0.05);
 TOP.tennis = hLSJ(S.tennis.x, S.tennis.z) + 1;
@@ -648,15 +712,43 @@ function slotsUpdate(dt) {
   const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 10), basic(0xfff0c0)); lamp.position.set(o.x, fy + 6.5, o.z); world.add(lamp);
 }
 
-// ================= roślinność =================
+// ================= roślinność i kamienie: las wg zdjęcia satelitarnego, kolizje (pnie i głazy blokują, krzaki spowalniają) =================
+const IB = { x0: GEO.x0, x1: GEO.x1, z0: GEO.z0, z1: GEO.z1 };
+const randIn = (r = Math.random) => ({ x: IB.x0 + r() * (IB.x1 - IB.x0), z: IB.z0 + r() * (IB.z1 - IB.z0) });
 function free(x, z, m) {
   for (const p of PADS) if (Math.hypot(x - p.x, z - p.z) < p.r + m) return false;
   for (const p of ROADPTS) if (Math.abs(x - p.x) < 5 + m && Math.abs(z - p.z) < 5 + m) return false;
+  const q = { x, z }; if (COLL.some(c => Math.abs(x - c.x) < c.hw + c.hd + m + 1 && Math.abs(z - c.z) < c.hw + c.hd + m + 1 && pushRect(q, c, m))) return false;
   return Math.abs(z - dockZ) > 12 + m || x > shoreX + 25;
 }
 const slopeAt = (x, z) => Math.hypot(hLSJ(x + 2, z) - hLSJ(x - 2, z), hLSJ(x, z + 2) - hLSJ(x, z - 2)) / 4;
+// przeszkody w siatce 8 m: { x, z, r, top, b (krzak), inst: [[mesh, idx]] }
+const OBS = new Map(), OBS_C = 8, WOB = []; let RES_Y = -Infinity;
+const obsKey = (x, z) => (Math.floor(x / OBS_C) + 4096) * 8192 + Math.floor(z / OBS_C) + 4096;
+function obsAdd(o) { const k = obsKey(o.x, o.z); let a = OBS.get(k); if (!a) OBS.set(k, a = []); a.push(o); }
+function obsEach(x, z, fn) { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const a = OBS.get(obsKey(x + i * OBS_C, z + j * OBS_C)); if (a) for (const o of a) if (fn(o)) return true; } return false; }
+function obsPush(p, r, slide = 0) {
+  let hit = false;
+  obsEach(p.x, p.z, o => {
+    if (o.b || RES_Y > o.top - 0.15) return false;
+    const dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz), R = o.r + r; if (d >= R) return false;
+    if (d < 1e-6) p.x = o.x + R; else { p.x = o.x + dx / d * R; p.z = o.z + dz / d * R; if (slide) { p.x -= dz / d * slide; p.z += dx / d * slide; } }
+    hit = true; return false;
+  });
+  return hit;
+}
+const obsSolid = (x, z, r) => obsEach(x, z, o => !o.b && Math.hypot(x - o.x, z - o.z) < o.r + r);
+function bushAt(x, z) { let f = null; obsEach(x, z, o => { if (o.b && Math.hypot(x - o.x, z - o.z) < o.r) { f = o; return true; } return false; }); return f; }
+const M0 = new THREE.Matrix4().makeScale(0, 0, 0);
+function obsClear(x, z, r) {
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    const a = OBS.get(obsKey(x + i * OBS_C, z + j * OBS_C)); if (!a) continue;
+    for (let n = a.length - 1; n >= 0; n--) { const o = a[n]; if (Math.hypot(o.x - x, o.z - z) >= r + o.r) continue; for (const [m, k] of o.inst) { m.setMatrixAt(k, M0); m.instanceMatrix.needsUpdate = true; } a.splice(n, 1); }
+  }
+}
 {
   const M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), P = new V3(), SC = new V3(), COL = new THREE.Color();
+  // palmy: plaże, niziny przy brzegu i rezydencja
   const trunkG = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new V3(0, -0.3, 0), new V3(0.25, 3, 0), new V3(0.8, 6, 0), new V3(1.5, 8.6, 0)]), 10, 0.24, 6, false);
   const fr = [];
   for (let k = 0; k < 9; k++) {
@@ -665,32 +757,90 @@ const slopeAt = (x, z) => Math.hypot(hLSJ(x + 2, z) - hLSJ(x - 2, z), hLSJ(x, z 
     f.rotateZ(0.15 * (k % 2)); f.rotateY(k / 9 * Math.PI * 2 + (k % 3) * 0.2); f.translate(1.5, 8.6, 0); fr.push(f);
   }
   const crownG = mergeGeometries(fr); crownG.computeVertexNormals();
-  const N = 450, trunks = new THREE.InstancedMesh(trunkG, lam(0x8a7458), N), crowns = new THREE.InstancedMesh(crownG, new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }), N);
+  const N = 420, trunks = new THREE.InstancedMesh(trunkG, lam(0x8a7458), N), crowns = new THREE.InstancedMesh(crownG, new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }), N);
   let n = 0;
-  for (let t = 0; t < 8000 && n < N; t++) {
-    const x = -450 + rand() * 850, z = -280 + rand() * 560, h = hLSJ(x, z);
-    if (h < 1.0 || h > 40 || slopeAt(x, z) > 0.5 || !free(x, z, 2)) continue;
-    const nearC = Math.hypot(x - S.compound.x, z - S.compound.z) < 90;
-    if (!(h < 4 || nearC || rand() < 0.06)) continue;
+  for (let t = 0; t < 9000 && n < N; t++) {
+    const { x, z } = randIn(rand), h = hLSJ(x, z);
+    if (h < 1.0 || h > 40 || slopeAt(x, z) > 0.5 || !free(x, z, 2) || obsSolid(x, z, 1.6)) continue;
+    const nearC = Math.hypot(x - S.compound.x, z - S.compound.z) < 70;
+    if (!(h < 4 || nearC || rand() < 0.04)) continue;
     E.set((rand() - 0.5) * 0.25, rand() * 6.28, (rand() - 0.5) * 0.25); Q.setFromEuler(E);
     const s = 0.8 + rand() * 0.45; M4.compose(P.set(x, h - 0.3, z), Q, SC.set(s, s, s));
     trunks.setMatrixAt(n, M4); crowns.setMatrixAt(n, M4);
-    crowns.setColorAt(n, COL.setHSL(0.25 + rand() * 0.06, 0.55, 0.22 + rand() * 0.1)); n++;
+    crowns.setColorAt(n, COL.setHSL(0.25 + rand() * 0.06, 0.55, 0.22 + rand() * 0.1));
+    obsAdd({ x, z, r: 0.3 * s, top: Infinity, inst: [[trunks, n], [crowns, n]] }); n++;
   }
   trunks.count = crowns.count = n;
   for (const m of [trunks, crowns]) { m.castShadow = true; m.frustumCulled = false; world.add(m); }
 
-  const g = new THREE.IcosahedronGeometry(1, 0), N2 = 2800, scrub = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: 0xffffff }), N2);
+  // drzewa liściaste (low poly) tam, gdzie na zdjęciu jest las
+  const tG = new THREE.CylinderGeometry(0.2, 0.3, 3.2, 5); tG.translate(0, 1.4, 0);
+  const cG = new THREE.IcosahedronGeometry(1.9, 0); cG.scale(1, 0.85, 1); cG.translate(0, 4.1, 0);
+  const N3 = 1300, tr = new THREE.InstancedMesh(tG, new THREE.MeshLambertMaterial({ color: 0x6b5640, flatShading: true }), N3), cr = new THREE.InstancedMesh(cG, new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }), N3);
+  let m3 = 0;
+  for (let t = 0; t < 40000 && m3 < N3; t++) {
+    const { x, z } = randIn(rand), h = hLSJ(x, z), dn = densAt(x, z);
+    if (h < 1.6 || rand() > dn * 1.15 || slopeAt(x, z) > 0.8 || !free(x, z, 1.5) || obsSolid(x, z, 2.4)) continue;
+    E.set((rand() - 0.5) * 0.12, rand() * 6.28, (rand() - 0.5) * 0.12); Q.setFromEuler(E);
+    const s = 0.75 + rand() * 0.7; M4.compose(P.set(x, h - 0.2, z), Q, SC.set(s, s * (0.85 + rand() * 0.3), s));
+    tr.setMatrixAt(m3, M4); cr.setMatrixAt(m3, M4); cr.setColorAt(m3, COL.setHSL(0.22 + rand() * 0.08, 0.5, 0.17 + rand() * 0.1));
+    obsAdd({ x, z, r: 0.3 * s, top: Infinity, inst: [[tr, m3], [cr, m3]] }); m3++;
+  }
+  tr.count = cr.count = m3;
+  for (const m of [tr, cr]) { m.castShadow = true; m.frustumCulled = false; world.add(m); }
+
+  // głazy: skaliste brzegi (południe, wschód), strome zbocza, trochę na suchych łąkach
+  const rG = new THREE.DodecahedronGeometry(1, 0), N4 = 650, rocks = new THREE.InstancedMesh(rG, new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }), N4);
+  let r4 = 0;
+  for (let t = 0; t < 30000 && r4 < N4; t++) {
+    const { x, z } = randIn(rand), d = distAt(x, z); if (d < -6) continue;
+    const h = hLSJ(x, z), sl = slopeAt(x, z), sand = d > 0 && h < 1.8 && sl < 0.3;
+    const pr = (d < 14 ? 0.6 : sl > 0.4 ? 0.25 : 0.025) * (sand ? 0.12 : 1);
+    if (rand() > pr || !free(x, z, 1) || obsSolid(x, z, 1.2)) continue;
+    const s = d < 14 ? 0.6 + rand() * 2.0 : 0.4 + rand() * 1.1, sy = 0.5 + rand() * 0.4;
+    E.set(rand() * 6.28, rand() * 6.28, rand() * 6.28); Q.setFromEuler(E);
+    const y = h + s * sy * 0.25; M4.compose(P.set(x, y, z), Q, SC.set(s * (0.8 + rand() * 0.4), s * sy, s * (0.8 + rand() * 0.4)));
+    rocks.setMatrixAt(r4, M4); rocks.setColorAt(r4, COL.setHSL(0.08 + rand() * 0.04, 0.1 + rand() * 0.08, 0.36 + rand() * 0.18));
+    obsAdd(h > -0.4 && s > 0.75 ? { x, z, r: s * 0.8, top: y + s * sy * 0.85, inst: [[rocks, r4]] } : { x, z, r: 0, b: true, inst: [[rocks, r4]] }); r4++;
+  }
+  rocks.count = r4; rocks.castShadow = rocks.receiveShadow = true; rocks.frustumCulled = false; world.add(rocks);
+
+  // krzaki: gęstość wg lasu z satelity; przechodzi się przez nie wolniej, szeleszczą i się kołyszą
+  const g = new THREE.IcosahedronGeometry(1, 0), N2 = 2600, scrub = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }), N2);
   let k = 0;
-  for (let t = 0; t < 14000 && k < N2; t++) {
-    const x = -450 + rand() * 850, z = -280 + rand() * 560, h = hLSJ(x, z);
-    if (h < 1.6 || !free(x, z, 1) || slopeAt(x, z) > 0.9) continue;
-    if (fbm(x * 0.015 + 2, z * 0.015) < 0.42 && rand() > 0.3) continue;
-    const s = 1.8 + rand() * 3.2; E.set(0, rand() * 6.28, 0); Q.setFromEuler(E);
+  for (let t = 0; t < 30000 && k < N2; t++) {
+    const { x, z } = randIn(rand), h = hLSJ(x, z), dn = densAt(x, z);
+    if (h < 1.6 || rand() > 0.12 + 0.88 * dn || !free(x, z, 1) || slopeAt(x, z) > 0.9 || obsSolid(x, z, 0.8)) continue;
+    const s = 1.1 + rand() * 1.5; E.set(0, rand() * 6.28, 0); Q.setFromEuler(E);
     M4.compose(P.set(x, h + s * 0.25, z), Q, SC.set(s, s * (0.6 + rand() * 0.4), s));
-    scrub.setMatrixAt(k, M4); scrub.setColorAt(k, COL.setHSL(0.2 + rand() * 0.09, 0.45, 0.18 + rand() * 0.12)); k++;
+    scrub.setMatrixAt(k, M4); scrub.setColorAt(k, COL.setHSL(0.2 + rand() * 0.09, 0.45, 0.18 + rand() * 0.12));
+    obsAdd({ x, z, r: s * 0.85, b: true, top: Infinity, inst: [[scrub, k]], m: scrub, i: k, p: P.clone(), q: Q.clone(), sc: SC.clone() }); k++;
   }
   scrub.count = k; scrub.castShadow = true; scrub.frustumCulled = false; world.add(scrub);
+}
+let rustleT = 0;
+function rustle() {
+  if (!AC) return;
+  try {
+    const n = Math.floor(AC.sampleRate * 0.3), b = AC.createBuffer(1, n, AC.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = b; f.type = 'bandpass'; f.frequency.value = 2200 + Math.random() * 1200; f.Q.value = 0.7; g.gain.value = 0.06;
+    s.connect(f); f.connect(g); g.connect(AC.destination); s.start();
+  } catch (e) { }
+}
+function bushTouch(x, z, dt, loud) {
+  const o = bushAt(x, z); if (!o) return false;
+  if (!(o.wob > 0)) WOB.push(o); o.wob = 1;
+  if ((rustleT -= dt) <= 0) { rustleT = 0.45; rustle(); if (loud && (performance.now() > noisePulseUntil || noisePulseR < 18)) noisePulse(18, 500); }
+  return true;
+}
+const _wM = new THREE.Matrix4(), _wS = new V3();
+function wobUpdate(dt) {
+  if (!WOB.length) return; const t = performance.now() / 1000;
+  for (let i = WOB.length - 1; i >= 0; i--) {
+    const o = WOB[i]; o.wob -= dt * 1.4; const k = Math.max(0, o.wob), w = Math.sin(t * 21 + o.x) * k;
+    _wS.set(o.sc.x * (1 + 0.13 * w), o.sc.y * (1 - 0.1 * w), o.sc.z * (1 + 0.13 * Math.cos(t * 17 + o.z) * k));
+    _wM.compose(o.p, o.q, _wS); o.m.setMatrixAt(o.i, _wM); o.m.instanceMatrix.needsUpdate = true; if (o.wob <= 0) WOB.splice(i, 1);
+  }
 }
 
 // ================= etykiety i lista =================
@@ -699,11 +849,11 @@ const PLACES = [
   { k: 'main', name: 'Główna rezydencja', desc: 'wnętrze: salon, jadalnia, kuchnia', s: S.main },
   { k: 'library', name: 'Kino i biblioteka', desc: 'wnętrze: sala kinowa, regały', s: S.library },
   { k: 'temple', name: '„Świątynia” – kasyno', desc: 'wnętrze: 3 automaty do gry', s: S.temple },
-  { k: 'heli', name: 'Lądowisko', desc: 'wschodnia część wyspy', s: S.heli },
+  { k: 'heli', name: 'Lądowisko', desc: 'skrzyżowanie dróg na środku wyspy', s: S.heli },
   { k: 'dock', name: 'Przystań', desc: 'punkt startowy graczy', s: { x: shoreX - 20, z: dockZ } },
   { k: 'g2', name: 'Wille gościnne', desc: 'kilka domków na wyspie', s: S.g2 },
   { k: 'util', name: 'Zaplecze techniczne', desc: 'budynki obsługi, odsalarnia', s: S.util },
-  { k: 'tennis', name: 'Kort tenisowy', desc: 'centralna część wyspy', s: S.tennis }
+  { k: 'tennis', name: 'Kort tenisowy', desc: 'przy północnej plaży', s: S.tennis }
 ];
 const labels = new THREE.Group(); world.add(labels);
 function labelSprite(text, sx, sy) {
@@ -821,15 +971,16 @@ $('btnWalk').onclick = setWalk; $('btnMap').onclick = setDesk;
 function walkUpdate(dt) {
   if (deadUntil) { deathCam(); return; }
   if (mySeat >= 0) { seatCamera(); return; }
-  let fx = 0, fz = 0;
+  let fx = 0, fz = 0; RES_Y = PL.y;
   if (KEYS.KeyW || KEYS.ArrowUp) fz += 1; if (KEYS.KeyS || KEYS.ArrowDown) fz -= 1;
   if (KEYS.KeyD || KEYS.ArrowRight) fx += 1; if (KEYS.KeyA || KEYS.ArrowLeft) fx -= 1;
   if (PL.hx || PL.hz) { const nx = PL.x + PL.hx * dt, nz = PL.z + PL.hz * dt; if (PL.y - groundAt(PL.x, PL.z) < 2.5 && PL.vy < 8) { const r = resolve(PL.x, PL.z, nx, nz); PL.x = r.x; PL.z = r.z; } else { PL.x = nx; PL.z = nz; } }
   else if (fx || fz) {
-    const L = Math.hypot(fx, fz), sp = (crouching() ? 2 : moveSpeed(!!(KEYS.ShiftLeft || KEYS.ShiftRight), dt, 4, 7.5)) * dt; fx /= L; fz /= L;
+    const L = Math.hypot(fx, fz), sp = (crouching() ? 2 : moveSpeed(!!(KEYS.ShiftLeft || KEYS.ShiftRight), dt, 4, 7.5)) * dt * (bushAt(PL.x, PL.z) ? 0.6 : 1); fx /= L; fz /= L;
     const nx = PL.x + (-Math.sin(yaw) * fz + Math.cos(yaw) * fx) * sp, nz = PL.z + (-Math.cos(yaw) * fz - Math.sin(yaw) * fx) * sp;
-    const r = resolve(PL.x, PL.z, nx, nz); PL.x = r.x; PL.z = r.z;
+    const r = resolve(PL.x, PL.z, nx, nz); PL.x = r.x; PL.z = r.z; bushTouch(PL.x, PL.z, dt, !crouching());
   }
+  RES_Y = -Infinity;
   { const gy = groundAt(PL.x, PL.z, PL.y); trampCheck(PL, PL.x, PL.z); jetThrust(PL, !!KEYS.Space, dt); physY(PL, gy, dt); { const cc = ceilAt(PL.x, PL.z, PL.y); if (PL.y + 1.8 > cc) { PL.y = cc - 1.8; if (PL.vy > 0) PL.vy = 0; } }
     if (PL.wet) { PL.wet = false; PL.x = CANNON.x + 2; PL.z = CANNON.z + 2; PL.y = groundAt(PL.x, PL.z); say('Plusk! Wracasz pod armatę.'); } }
   camera.position.set(PL.x, PL.y + eyeH, PL.z); camera.rotation.set(pitch, yaw, 0, 'YXZ');
@@ -1320,6 +1471,7 @@ function driveVeh(v, dt) {
   let valid, hit = false;
   if (v.kind === 'car') {
     for (const c of COLL) if (Math.abs(p.x - c.x) < c.hw + c.hd + 2 && Math.abs(p.z - c.z) < c.hw + c.hd + 2) hit = pushRect(p, c, 1.1) || hit;
+    hit = obsPush(p, 1.1) || hit; if (bushTouch(p.x, p.z, dt, false)) v.speed *= Math.max(0, 1 - dt * 0.7);
     valid = groundAt(p.x, p.z) >= WATER_LIMIT;
   } else valid = hNear(p.x, p.z) < -0.7 && p.x > -1500 && p.x < 800 && p.z > -1450 && p.z < 700;
   if (!valid) v.speed = 0; else { v.x = p.x; v.z = p.z; if (hit) v.speed *= 0.85; }
@@ -1384,8 +1536,8 @@ function relocateChaser(i) {
   const c = CHS[i], pts = [], now = performance.now(), m = mePos(); if (m) pts.push(m);
   for (const a of avatars.values()) if (a.vis && now - a.last < 5000) pts.push(a.g.position);
   for (let t = 0; t < 80; t++) {
-    const x = -340 + Math.random() * 640, z = -200 + Math.random() * 400;
-    if (hLSJ(x, z) < 2) continue;
+    const { x, z } = randIn();
+    if (hLSJ(x, z) < 2 || obsSolid(x, z, 0.6)) continue;
     if (pts.every(p => Math.hypot(p.x - x, p.z - z) > 110)) { c.x = c.tx = x; c.z = c.tz = z; return; }
   }
   c.x = c.tx = S.tennis.x + i * 8; c.z = c.tz = S.tennis.z;
@@ -1434,7 +1586,7 @@ function chaserUpdate(dt, now) {
         if (best) c.inv = { x: best.x, z: best.z, until: now + 7000 }; else if (c.inv && now < c.inv.until && Math.hypot(c.inv.x - c.x, c.inv.z - c.z) > 1.5) best = c.inv;
         const fl = nearFlare(c); if (fl) best = fl; if (!best) best = patrol(c);
         const frozen = i === 2 && seenByAny(c);
-        if (best && !frozen) { const gx = best.x + Math.cos(i * 1.57) * 0.8 * (i ? 1 : 0), gz = best.z + Math.sin(i * 1.57) * 0.8 * (i ? 1 : 0), gd = Math.hypot(gx - c.x, gz - c.z); if (gd > 0.3) { const k = Math.min(1, (best.slow ? speed * 0.4 : speed * CH_TYPES[i].sp) * dt / gd); c.x += (gx - c.x) * k; c.z += (gz - c.z) * k; } }
+        if (best && !frozen) { const gx = best.x + Math.cos(i * 1.57) * 0.8 * (i ? 1 : 0), gz = best.z + Math.sin(i * 1.57) * 0.8 * (i ? 1 : 0), gd = Math.hypot(gx - c.x, gz - c.z); if (gd > 0.3) { const k = Math.min(1, (best.slow ? speed * 0.4 : speed * CH_TYPES[i].sp) * dt / gd); c.x += (gx - c.x) * k; c.z += (gz - c.z) * k; obsPush(c, 0.45, 0.08); } }
         for (const [bid, b] of BANS) if (Math.hypot(b.x - c.x, b.z - c.z) < 0.9) { removeBanana(bid, true); stunChaser(i, true); break; }
       }
     } else if (Math.hypot(c.tx - c.x, c.tz - c.z) > 30) { c.x = c.tx; c.z = c.tz; }
@@ -1487,7 +1639,7 @@ function extraNet(d) {
   else if (d.t === 'race') { if (Number.isFinite(d.s) && playing()) say(`${String(d.n || 'Gracz').slice(0, 16)} ukończył wyścig: ${d.s.toFixed(1)} s`); }
 }
 function gameUpdate(dt) {
-  carUpdate(dt); chaserUpdate(dt, performance.now()); coinsUpdate(dt, performance.now()); extrasUpdate(dt, performance.now());
+  wobUpdate(dt); carUpdate(dt); chaserUpdate(dt, performance.now()); coinsUpdate(dt, performance.now()); extrasUpdate(dt, performance.now());
   kioskT += dt; if (kioskT > 1) { kioskT = 0; KIOSKS.forEach(k => k.draw()); }
 }
 
@@ -1903,7 +2055,7 @@ kiosk(S.main.x - 19.4, S.main.z + 5, Math.PI / 2, 'SEJF', () => [`Kod: ${safeEnt
 
 // ---------- wyścig autem ----------
 let race = null, raceBest = Number(store.get('lsj-race')) || 0;
-const CPS = [[-230, 30], [-100, 10], [60, -15], [S.heli.x - 25, S.heli.z], [60, -15], [-100, 10], [-230, 30], [shoreX + 36, dockZ]];
+const CPS = [SPA(806, 380), SPA(736, 482), SPA(652, 592), SPA(470, 520), SPA(222, 402), SPA(470, 520), SPA(806, 380), [shoreX + 36, dockZ]];
 const beacon = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 40, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffe14a, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide })); beacon.visible = false; world.add(beacon);
 kiosk(shoreX + 31, dockZ - 7, 0, 'WYŚCIG', () => [race ? `Punkt ${race.i + 1}/${CPS.length}` : 'Trasa: lądowisko i z powrotem', `Rekord: ${raceBest ? raceBest.toFixed(1) + ' s' : '-'}`, 'Poniżej 120 s: +100'],
   [{ label: 'Start', fn: () => { race = { i: 0, t0: performance.now() }; say('Start! Wsiadaj do auta i jedź przez żółte słupy światła.'); beep(880, 0.2); } }, { label: 'Przerwij', fn: () => { race = null; } }], 0x8a1c1c);
@@ -2058,7 +2210,7 @@ function throwFlare() {
   const me = mePos(), d = lookDir(), x = me.x + d.x * 8, z = me.z + d.z * 8; flares--; store.set('lsj-flare', String(flares)); addFlare(x, z); netSend({ t: 'flare', p: [r2(x), r2(z)] }); beep(300, 0.25, 0.06);
 }
 function patrol(c) {
-  if (!c.w || Math.hypot(c.w.x - c.x, c.w.z - c.z) < 3) for (let t = 0; t < 30; t++) { const x = -340 + Math.random() * 640, z = -200 + Math.random() * 400; if (hLSJ(x, z) > 2) { c.w = { x, z, slow: true }; break; } }
+  if (!c.w || Math.hypot(c.w.x - c.x, c.w.z - c.z) < 3) for (let t = 0; t < 30; t++) { const { x, z } = randIn(); if (hLSJ(x, z) > 2 && !obsSolid(x, z, 0.6)) { c.w = { x, z, slow: true }; break; } }
   return c.w || null;
 }
 const spot = new THREE.SpotLight(0xfff2cc, 0, 38, 0.5, 0.6, 1.4); camera.add(spot); camera.add(spot.target); spot.target.position.set(0, 0, -1);
@@ -2070,7 +2222,7 @@ addEventListener('keydown', e => {
 
 // ---------- części statku i ucieczka ----------
 const PART_NAMES = ['Akumulator', 'Śruba napędowa', 'Świece zapłonowe', 'Kanister paliwa', 'Kluczyk do stacyjki', 'Mapa morska', 'Pompa zęzowa'];
-const PART_HINT = ['Akumulator leży przy budynkach zaplecza technicznego na wschodzie.', 'Śruba napędowa jest na plaży Great St. James. Popłyń motorówką.', 'Świece zapłonowe leżą przy willi na północy wyspy.', 'Kanister paliwa kupisz w automacie CZĘŚCI w rezydencji.', 'Kluczyk do stacyjki jest w sejfie w salonie. Kod znajdziesz w czterech notatkach.', 'Mapa morska jest w skrzyni na szczycie Great St. James.', 'Pompa zęzowa pojawia się przy korcie tenisowym tylko nocą.'];
+const PART_HINT = ['Akumulator leży przy budynkach zaplecza technicznego na północnym wschodzie.', 'Śruba napędowa jest na plaży Great St. James. Popłyń motorówką.', 'Świece zapłonowe leżą przy jednej z willi gościnnych.', 'Kanister paliwa kupisz w automacie CZĘŚCI w rezydencji.', 'Kluczyk do stacyjki jest w sejfie w salonie. Kod znajdziesz w czterech notatkach.', 'Mapa morska jest w skrzyni na szczycie Great St. James.', 'Pompa zęzowa pojawia się przy korcie tenisowym tylko nocą.'];
 const NPARTS = PART_NAMES.length, ALL_PARTS = (1 << NPARTS) - 1;
 let delivered = 0, carryPart = -1;
 const bitCount = v => { let n = 0; for (let i = 0; i < NPARTS; i++) if (v & (1 << i)) n++; return n; };
@@ -2146,7 +2298,7 @@ function noisePulse(r, ms) { noisePulseR = r; noisePulseUntil = performance.now(
 function crouching() { return renderer.xr.isPresenting ? camera.position.y < 1.15 : !!(KEYS.KeyC || KEYS.ControlLeft) && mySeat < 0; }
 
 // ---------- losowe położenie części (wspólne dla pokoju: ziarno z kodu) ----------
-const PART_SPOTS = [[S.util2.x, S.util2.z + 10], [S.g2.x - 12, S.g2.z - 9], [S.g1.x - 6, S.g1.z - 12], [S.g3.x + 13, S.g3.z - 6], [S.g4.x - 12, S.g4.z + 10], [S.heli.x - 6, S.heli.z + 22], [S.desal.x - 12, S.desal.z + 8], [S.temple.x + 14, S.temple.z + 14], [S.tennis.x + 5, S.tennis.z + 13], [S.library.x - 14, S.library.z + 4], [-20, 60], [150, -110], [-300, -20], [200, 40]].map(([x, z]) => safeSpot(x, z));
+const PART_SPOTS = [[S.util2.x, S.util2.z + 10], [S.g2.x - 12, S.g2.z - 9], [S.g1.x - 6, S.g1.z - 12], [S.g3.x + 13, S.g3.z - 6], [S.g4.x - 12, S.g4.z + 10], [S.heli.x - 6, S.heli.z + 22], [S.desal.x - 12, S.desal.z + 8], [S.temple.x + 14, S.temple.z + 14], [S.tennis.x + 5, S.tennis.z + 13], [S.library.x - 14, S.library.z + 4], SPA(560, 600), SPA(780, 640), SPA(330, 560), SPA(1000, 800)].map(([x, z]) => safeSpot(x, z));
 function gsjShore(dx, dz) { let p = { x: GSJ.x, z: GSJ.z }; const L = Math.hypot(dx, dz); for (let s = 0; s < 900; s += 2) { const x = GSJ.x + dx / L * s, z = GSJ.z + dz / L * s; if (hOthers(x, z) < 2.5) break; p = { x, z }; } return safeSpot(p.x + 5, p.z); }
 const GSJ_BEACH = [gsjShore(-GSJ.x, -GSJ.z), gsjShore(1, 0.25), gsjShore(-1, 0.1)];
 function hashStr(s) { let h = 2166136261; for (const ch of s) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h >>> 0; }
@@ -2160,7 +2312,7 @@ placeParts(crypto.getRandomValues(new Uint32Array(1))[0]);
 function partHint(k) {
   const it = PART_IT[k];
   if (!it || !it.pos || k === 1) return PART_HINT[k];
-  const p = it.pos, ns = p.z < -45 ? 'północ' : p.z > 45 ? 'południe' : '', ew = p.x < -110 ? 'zachód' : p.x > 110 ? 'wschód' : '';
+  const p = it.pos, ns = p.z < -90 ? 'północ' : p.z > 90 ? 'południe' : '', ew = p.x < -130 ? 'zachód' : p.x > 130 ? 'wschód' : '';
   return `${PART_NAMES[k]}: pomarańczowa skrzynka, ${[ns, ew].filter(Boolean).join(' i ') || 'środek'} wyspy.` + (k === 6 ? ' Widać ją tylko nocą.' : '');
 }
 
@@ -2428,7 +2580,7 @@ function eventsUpdate(dt, now) {
   const k = ['storm', 'drop', 'hunt', 'drop'][rnd(4)];
   let d = {};
   if (k === 'hunt') { const p = players[rnd(players.length)]; d = { tg: p.id, n: p.n }; }
-  if (k === 'drop') { let x = 0, z = 0; for (let t = 0; t < 60; t++) { x = -330 + Math.random() * 620; z = -200 + Math.random() * 400; if (hLSJ(x, z) > 3 && !blocked(x, z)) break; } d = { p: [r2(x), r2(z)], id: Math.random().toString(36).slice(2, 9) }; }
+  if (k === 'drop') { let x = 0, z = 0; for (let t = 0; t < 60; t++) { ({ x, z } = randIn()); if (hLSJ(x, z) > 3 && !blocked(x, z)) break; } d = { p: [r2(x), r2(z)], id: Math.random().toString(36).slice(2, 9) }; }
   startEvent(k, d, true); netSend(Object.assign({ t: 'ev', k }, d));
 }
 
@@ -2492,6 +2644,14 @@ window.LSJ_DEBUG.kill = () => { if (isAdmin() && playing()) die(); };
 window.LSJ_DEBUG.ev = k => { if (!isAdmin()) return; EV.next = 0; const d = k === 'hunt' ? { tg: NET.id || 'me', n: myName() } : k === 'drop' ? (() => { const me = mePos() || { x: 0, z: 0 }; return { p: [r2(me.x + 15), r2(me.z)], id: Math.random().toString(36).slice(2, 9) }; })() : {}; EV.next = Date.now() + 200000; startEvent(k, d, true); netSend(Object.assign({ t: 'ev', k }, d)); };
 function megaUpdate(dt, now) { chTypeUpdate(now); reviveUpdate(dt, now); eventsUpdate(dt, now); ambUpdate(dt, now); skyExtras(dt); compassUpdate(); }
 
+// ---------- nic nie rośnie na automatach, sklepach, przedmiotach, trampolinach i pojazdach ----------
+{
+  for (const v of VEH) v.g.position.set(v.x, v.y, v.z); world.updateMatrixWorld(true); const w = new V3();
+  for (const m of INTERACT) { m.getWorldPosition(w); obsClear(w.x, w.z, 2.5); }
+  for (const it of ITEMS) obsClear(it.pos.x, it.pos.z, 2.5);
+  for (const q of [...PART_SPOTS, ...TRAMPS, CANNON, GOLF.tee, SPAWN]) obsClear(q.x, q.z, 4);
+  for (const v of VEH) obsClear(v.x, v.z, 5);
+}
 // ================= pętla =================
 updateSun();
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
