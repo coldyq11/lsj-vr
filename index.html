@@ -962,6 +962,41 @@ function handleInput(dt) {
 const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
 const NET = { clients: [], topic: null, id: null, code: null, acc: 0, stAcc: 0, seenSpin: new Set() };
 const netStatus = t => { $('net').textContent = t; };
+// wspólny zegar pokoju: każdy synchronizuje się (ping/pong, próbka z najmniejszym RTT) do gospodarza = gracz o najniższym id.
+// Pora dnia, krwawy księżyc, ruletka i generator liczą się z netNow(), więc różnice zegarów w PC nie rozjeżdżają gry.
+const AUTH_MS = 3000, CLK = { off: 0, tgt: null, smp: [], src: null, qT: 0, ans: new Map(), hold: 0, wsT: 0 }, CHN = { id: null, ts: 0 };
+const netNow = () => Date.now() + CLK.off;
+function authId() { if (!NET.id) return null; const now = performance.now(); let best = NET.id; for (const [id, a] of avatars) if (now - a.last < AUTH_MS && id < best) best = id; return best; }
+function clockUpdate(dt) {
+  const a = authId();
+  if (a === NET.id) { CLK.src = null; CLK.smp = []; CLK.tgt = null; worldStateSend(dt); return; }
+  if (a !== CLK.src) { CLK.src = a; CLK.smp = []; CLK.tgt = null; CLK.qT = 0; }
+  if ((CLK.qT -= dt) <= 0) { CLK.qT = CLK.smp.length < 6 ? 0.4 : 3; netSend({ t: 'tq', to: a, c: Date.now() }); }
+  if (CLK.tgt !== null) { const e = CLK.tgt - CLK.off; CLK.off += Math.abs(e) > 1500 ? e : e * Math.min(1, dt * 2); }
+}
+function clockNet(d) {
+  if (d.t === 'tq') {
+    if (d.to !== NET.id || authId() !== NET.id || !Number.isFinite(d.c) || CLK.ans.get(d.id) === d.c) return;
+    CLK.ans.set(d.id, d.c); netSend({ t: 'ta', to: d.id, c: d.c, s: netNow() });
+  } else if (d.t === 'ta') {
+    if (d.to !== NET.id || d.id !== CLK.src || !Number.isFinite(d.c) || !Number.isFinite(d.s)) return;
+    const rtt = Date.now() - d.c; if (!(rtt >= 0 && rtt < 4000)) return;
+    CLK.smp.push({ rtt, off: d.s + rtt / 2 - Date.now() }); if (CLK.smp.length > 12) CLK.smp.shift();
+    CLK.tgt = CLK.smp.reduce((b, x) => x.rtt < b.rtt ? x : b).off;
+  } else if (d.t === 'ws') {                                   // stan świata od gospodarza (dla spóźnionych i po zmianie gospodarza)
+    if (d.id !== authId()) return; const pn = performance.now(), cl = (v, m) => Number.isFinite(v) ? clampN(v, 0, m) : 0;
+    const wasStorm = storming(); EV.stormUntil = pn + cl(d.so, 90000); if (!wasStorm && storming() && playing()) say('Nadciąga burza. Deszcz zagłusza kroki, ale oni też gorzej widzą.');
+    banishUntil = pn + cl(d.bn, 60000);
+    EV.hunt = Array.isArray(d.hu) && typeof d.hu[0] === 'string' ? { id: d.hu[0], until: pn + cl(d.hu[1], 35000) } : null;
+    if (pn > CLK.hold) tovApply(d);
+  } else if (d.t === 'tov') tovApply(d);
+}
+function tovApply(d) { const ok = v => v === null || (Number.isFinite(v) && v >= 0 && v < 1); if (ok(d.to)) timeOverride = d.to; if (d.bo === null || typeof d.bo === 'boolean') bloodOverride = d.bo; }
+function worldStateSend(dt) {
+  if ((CLK.wsT -= dt) > 0 || !avatars.size) return; CLK.wsT = 2;
+  const pn = performance.now(), h = EV.hunt && pn < EV.hunt.until ? [EV.hunt.id, Math.round(EV.hunt.until - pn)] : 0;
+  netSend({ t: 'ws', so: Math.max(0, Math.round(EV.stormUntil - pn)), bn: Math.max(0, Math.round(banishUntil - pn)), hu: h, to: timeOverride, bo: bloodOverride });
+}
 $('nick').value = store.get('lsj-nick') || ('Gracz' + Math.floor(Math.random() * 900 + 100));
 $('nick').onchange = () => store.set('lsj-nick', $('nick').value);
 const myName = () => ($('nick').value || 'Gracz').slice(0, 16);
@@ -969,7 +1004,7 @@ const randCode = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), b =
 const connectedCount = () => NET.clients.filter(c => c.connected).length;
 function netReset() {
   for (const c of NET.clients) { try { if (c.connected) c.publish(NET.topic, JSON.stringify({ t: 'leave', id: NET.id })); c.end(true); } catch (e) { } }
-  NET.clients = []; NET.topic = null; NET.id = null; NET.code = null; NET.seenSpin.clear();
+  NET.clients = []; NET.topic = null; NET.id = null; NET.code = null; NET.seenSpin.clear(); CLK.off = 0; CLK.tgt = null; CLK.smp = []; CLK.src = null; CLK.ans.clear(); CHN.id = null;
   for (const id of [...avatars.keys()]) removeAvatar(id);
 }
 function refreshStatus() {
@@ -1023,7 +1058,7 @@ function applyNet(d) {
     let a = avatars.get(d.id); if (!a) { a = makeAvatar(d.id, name); avatars.set(d.id, a); }
     if (Number.isFinite(d.ts)) { if (d.ts <= (a.ts || 0)) return; a.ts = d.ts; }
     if (a.name !== name) { a.g.remove(a.tag); a.tag = labelSprite(name, 0.9, 0.2); a.tag.position.y = 0.42; a.g.add(a.tag); a.name = name; }
-    a.last = performance.now(); a.vis = !!d.v && okVec(d.p); a.seat = Number.isInteger(d.s) ? d.s : -1; a.veh = Number.isInteger(d.vh) ? d.vh : -1; a.hid = !!d.hd; a.vo = !!d.vo; a.noise = Number.isFinite(d.nz) ? clampN(d.nz, 0, 200) : 0; if (Number.isFinite(d.gu) && d.gu > genUntil && d.gu < Date.now() + 1200000) genUntil = d.gu; if (STORY && Number.isInteger(d.gs) && d.gs >= 0 && d.gs <= ALL_PARTS) delivered |= d.gs;
+    a.last = performance.now(); a.vis = !!d.v && okVec(d.p); a.seat = Number.isInteger(d.s) ? d.s : -1; a.veh = Number.isInteger(d.vh) ? d.vh : -1; a.hid = !!d.hd; a.vo = !!d.vo; a.noise = Number.isFinite(d.nz) ? clampN(d.nz, 0, 200) : 0; if (Number.isFinite(d.gu) && d.gu > genUntil && d.gu < netNow() + 1200000) genUntil = d.gu; if (STORY && Number.isInteger(d.gs) && d.gs >= 0 && d.gs <= ALL_PARTS) delivered |= d.gs;
     if (a.vis) {
       const first = !a.g.visible; a.tgt.set(d.p[0], d.p[1], d.p[2]); if (first) a.g.position.copy(a.tgt);
       if (Number.isFinite(d.y)) a.yaw = d.y;
@@ -1058,12 +1093,14 @@ function avatarsUpdate(dt) {
   for (const a of avatars.values()) {
     const show = a.vis && now - a.last < 5000;
     a.g.visible = show; if (!show) { a.hands.forEach(h => h.visible = false); continue; }
-    a.g.position.lerp(a.tgt, k);
+    const v = a.veh >= 0 && a.seat >= 0 ? VEH[a.veh] : null;
+    if (v && a.seat < v.seats.length) { const s = seatPos(v, a.seat, v.eye); a.g.position.copy(s); a.tgt.copy(s); } else a.g.position.lerp(a.tgt, k);
     let dy = a.yaw - a.g.rotation.y; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.g.rotation.y += dy * k;
   }
 }
 function netUpdate(dt) {
   if (!NET.id) return;
+  clockUpdate(dt);
   NET.stAcc += dt; if (NET.stAcc > 1) { NET.stAcc = 0; refreshStatus(); }
   NET.acc += dt; if (NET.acc < 1 / 12) return; NET.acc = 0;
   netSend(myState());
@@ -1211,6 +1248,16 @@ const HELI = makeVeh({ kind: 'heli', name: 'helikopter', x: S.heli.x, z: S.heli.
   for (const r of [0, Math.PI / 2]) { const b = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.05, 0.28), dark); b.rotation.y = r; v.rotor.add(b); }
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 6), dark); mast.position.y = 1.87; v.g.add(mast);
 }
+const _seE = new THREE.Euler();
+function seatPos(v, i, h) { const [ox, oz] = v.seats[i]; _seE.set(v.pitch || 0, v.yaw, v.roll || 0, 'YXZ'); return new V3(ox, h, oz).applyEuler(_seE).add(new V3(v.x, v.y, v.z)); }
+function carGround(v, dt) {           // wysokość i przechył z 4 punktów styku kół (koła: x ±1, z ±1.35)
+  const cs = Math.cos(v.yaw), sn = Math.sin(v.yaw), g = (ox, oz) => groundAt(v.x + ox * cs + oz * sn, v.z - ox * sn + oz * cs);
+  const fl = g(-1, -1.35), fr = g(1, -1.35), bl = g(-1, 1.35), br = g(1, 1.35), hf = (fl + fr) / 2, hb = (bl + br) / 2;
+  const ty = Math.max((hf + hb) / 2, groundAt(v.x, v.z) - 0.3), k = Math.min(1, dt * 15);
+  v.pitch = (v.pitch || 0) + (Math.atan2(hf - hb, 2.7) - (v.pitch || 0)) * k;
+  v.roll = (v.roll || 0) + (Math.atan2((fr + br) / 2 - (fl + bl) / 2, 2) - (v.roll || 0)) * k;
+  v.y = ty > v.y ? ty : v.y + (ty - v.y) * Math.min(1, dt * 10);
+}
 function seatWorld(v, i) { const [ox, oz] = v.seats[i], cs = Math.cos(v.yaw), sn = Math.sin(v.yaw); return { x: v.x + ox * cs + oz * sn, z: v.z - ox * sn + oz * cs }; }
 function seatTaken(v, i) { const now = performance.now(); for (const a of avatars.values()) if (a.veh === v.id && a.seat === i && now - a.last < 5000) return true; return false; }
 function toSpawn() {
@@ -1245,8 +1292,8 @@ function leaveCar(silent) {
   return true;
 }
 function seatCamera() {
-  const v = VEH[myVeh], s = seatWorld(v, mySeat); PL.x = s.x; PL.z = s.z; PL.y = v.y;
-  camera.position.set(s.x, v.y + v.eye, s.z); camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  const v = VEH[myVeh], s = seatPos(v, mySeat, v.eye); PL.x = s.x; PL.z = s.z; PL.y = s.y - v.eye;
+  camera.position.copy(s); camera.rotation.set(pitch, yaw, 0, 'YXZ');
   const h = $('hint'); h.textContent = mySeat === 0 ? v.help : '[E] – wysiądź'; h.style.display = 'block';
 }
 function driveVeh(v, dt) {
@@ -1295,11 +1342,11 @@ function carUpdate(dt) {
       else { v.x += (v.tx - v.x) * k; v.z += (v.tz - v.z) * k; let dy = v.tyaw - v.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); v.yaw += dy * k; if (v.kind === 'heli') v.y += (v.ty - v.y) * k; }
     }
     v.acc += dt;
-    if (v.mine && NET.id && v.acc >= (driving ? 1 / 12 : 2)) { v.acc = 0; v.ts = Date.now() + 1; netSend({ t: 'veh', v: v.id, p: [r2(v.x), r2(v.z)], y: r2(v.yaw), a: r2(v.y) }); }
-    if (v.kind === 'car') v.y += (groundAt(v.x, v.z) - v.y) * Math.min(1, dt * 10);
+    if (v.mine && NET.id && v.acc >= (driving ? 1 / 12 : 2)) { v.acc = 0; v.ts = netNow(); netSend({ t: 'veh', v: v.id, p: [r2(v.x), r2(v.z)], y: r2(v.yaw), a: r2(v.y), k: v.ts }); }
+    if (v.kind === 'car') carGround(v, dt);
     else if (v.kind === 'boat') v.y = Math.sin(now / 600) * 0.06;
     else if (v.rotor && (v.y - Math.max(groundAt(v.x, v.z), 0) > 0.3 || driving || seatTaken(v, 0))) v.rotor.rotation.y += dt * 25;
-    v.g.position.set(v.x, v.y, v.z); v.g.rotation.y = v.yaw;
+    v.g.position.set(v.x, v.y, v.z); v.g.rotation.set(v.pitch || 0, v.yaw, v.roll || 0, 'YXZ');
     if (myVeh === v.id && mySeat >= 0) {
       let d = v.yaw - prevYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       if (renderer.xr.isPresenting) {
@@ -1332,7 +1379,7 @@ const NCH = 4, CHS = [], chMats = [];
   new THREE.TextureLoader().load('chaser.png', (t) => { t.colorSpace = THREE.SRGBColorSpace; for (const m of chMats) { m.map = t; m.needsUpdate = true; } }, undefined, () => { });
 }
 let banishUntil = 0, chAcc = 0, chBeepT = 0, wasNight = false;
-function isAuth() { if (!NET.id) return true; const now = performance.now(); for (const [id, a] of avatars) if (now - a.last < 5000 && id < NET.id) return false; return true; }
+function isAuth() { return !NET.id || authId() === NET.id; }
 function relocateChaser(i) {
   const c = CHS[i], pts = [], now = performance.now(), m = mePos(); if (m) pts.push(m);
   for (const a of avatars.values()) if (a.vis && now - a.last < 5000) pts.push(a.g.position);
@@ -1411,14 +1458,18 @@ function chaserUpdate(dt, now) {
 function extraNet(d) {
   const ok2 = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite);
   const okI = Number.isInteger(d.i) && d.i >= 0 && d.i < NCH;
-  if (d.t === 'ch') { if (Array.isArray(d.p) && d.p.length === NCH * 2 && d.p.every(Number.isFinite)) CHS.forEach((c, i) => { c.tx = d.p[i * 2]; c.tz = d.p[i * 2 + 1]; }); }
+  if (d.t === 'tq' || d.t === 'ta' || d.t === 'ws' || d.t === 'tov') clockNet(d);
+  else if (d.t === 'ch') {                                // goniących liczy tylko gospodarz; odrzucamy innych nadawców i stare/zdublowane paczki (3 serwery)
+    if (d.id !== authId() || (d.id === CHN.id && !(d.ts > CHN.ts))) return; CHN.id = d.id; CHN.ts = d.ts;
+    if (Array.isArray(d.p) && d.p.length === NCH * 2 && d.p.every(Number.isFinite)) CHS.forEach((c, i) => { c.tx = d.p[i * 2]; c.tz = d.p[i * 2 + 1]; });
+  }
   else if (d.t === 'die') { if (okI && isAuth()) relocateChaser(d.i); }
   else if (d.t === 'stun') { if (okI) stunChaser(d.i, false); }
   else if (d.t === 'horn') { if (ok2(d.p)) { const me = world.worldToLocal(camera.getWorldPosition(new V3())); if (Math.hypot(me.x - d.p[0], me.z - d.p[1]) < 80) { beep(392, 0.35, 0.05); beep(494, 0.35, 0.04); } } }
   else if (d.t === 'veh') {
     const v = VEH[d.v];
-    if (!v || (myVeh === v.id && mySeat === 0) || !ok2(d.p) || !Number.isFinite(d.y) || !Number.isFinite(d.ts) || d.ts <= v.ts) return;
-    v.ts = d.ts; v.tx = d.p[0]; v.tz = d.p[1]; v.tyaw = d.y; if (Number.isFinite(d.a)) v.ty = d.a; v.mine = false;
+    if (!v || (myVeh === v.id && mySeat === 0) || !ok2(d.p) || !Number.isFinite(d.y) || !Number.isFinite(d.k) || d.k <= v.ts) return;
+    v.ts = d.k; v.tx = d.p[0]; v.tz = d.p[1]; v.tyaw = d.y; if (Number.isFinite(d.a)) v.ty = d.a; v.mine = false;
   }
   else if (d.t === 'altar') { banishUntil = performance.now() + 60000; if (playing()) say('Ktoś złożył ofiarę na ołtarzu. Minuta spokoju.'); }
   else if (d.t === 'rag') { if (okVec(d.p)) spawnRag(d.p[0], d.p[1], d.p[2], colorFor(d.id)); }
@@ -1520,7 +1571,7 @@ function coinsUpdate(dt, now) {
 function horn() { if (mySeat < 0) return; noisePulse(150, 2500); beep(392, 0.35, 0.07); beep(494, 0.35, 0.05); { const v = VEH[myVeh]; netSend({ t: 'horn', p: [r2(v.x), r2(v.z)] }); } }
 
 // ================= content: dzień/noc, ragdoll, banany, jetpack, kurczaki, kryjówki, kasyno, wędka, questy, sejf, wyścig, golf, Great St. James =================
-const EXTRA_T = new Set(['ch', 'veh', 'die', 'stun', 'horn', 'altar', 'rag', 'ban', 'banx', 'race', 'win', 'flare', 'rtc', 'rb', 'down', 'up', 'rev', 'ev', 'dropx']);
+const EXTRA_T = new Set(['tq', 'ta', 'ws', 'tov', 'ch', 'veh', 'die', 'stun', 'horn', 'altar', 'rag', 'ban', 'banx', 'race', 'win', 'flare', 'rtc', 'rb', 'down', 'up', 'rev', 'ev', 'dropx']);
 function mePos() { return playing() ? world.worldToLocal(camera.getWorldPosition(new V3())) : null; }
 function feetY() { return renderer.xr.isPresenting ? rig.position.y : PL.y; }
 function lookDir() { const d = camera.getWorldDirection(new V3()); d.y = 0; if (d.lengthSq() < 1e-6) d.set(0, 0, -1); return d.normalize(); }
@@ -1529,9 +1580,9 @@ const mix = (a, b, t) => a + (b - a) * t;
 
 // ---------- dzień i noc (wspólny zegar: 10 min cyklu, noc ok. 4 min, co trzecia noc krwawy księżyc) ----------
 const CYCLE = 600000; let timeOverride = null, bloodOverride = null;
-function dayT() { return timeOverride ?? (Date.now() % CYCLE) / CYCLE; }
+function dayT() { return timeOverride ?? (netNow() % CYCLE) / CYCLE; }
 function isNight() { const t = dayT(); return t >= 0.6 && t < 0.98; }
-function bloodMoon() { return bloodOverride ?? (Math.floor(Date.now() / CYCLE) % 3 === 2); }
+function bloodMoon() { return bloodOverride ?? (Math.floor(netNow() / CYCLE) % 3 === 2); }
 function nightAmt() { const t = dayT(); return smooth(0.55, 0.62, t) * (1 - smooth(0.96, 1, t)); }
 const DAY_H = new THREE.Color(0xcfe6f5), DAY_Z = new THREE.Color(0x3b7bd4), NIGHT_H = new THREE.Color(0x0b1020), NIGHT_Z = new THREE.Color(0x02030a), BLOOD_H = new THREE.Color(0x3a0808), BLOOD_Z = new THREE.Color(0x120202);
 const DAY_W = new THREE.Color(0xa9cde8), NIGHT_W = new THREE.Color(0x101828);
@@ -1705,17 +1756,17 @@ ROU.round = -1; ROU.betRound = -1; ROU.others = []; ROU.lastTxt = ''; ROU.tick =
 function rouIdx(R) { let h = hashStr((NET.code || rouSalt) + ':' + R); h ^= h >>> 16; h = Math.imul(h, 2246822507); h ^= h >>> 13; h = Math.imul(h, 3266489909); h ^= h >>> 16; return (h >>> 0) % 37; }
 function rouChip(k, n, color, dx) { const c = new THREE.Mesh(chipGeo, lam(color)), p = ROU.pads[k].position; c.position.set(p.x + dx, p.y + 0.02 + n * 0.015, p.z); world.add(c); return c; }
 function rouBet(k) {
-  const now = Date.now(), R = Math.floor(now / ROU_MS);
+  const now = netNow(), R = Math.floor(now / ROU_MS);
   if (now % ROU_MS >= ROU_BET) { say('Zakłady zamknięte. Poczekaj na następną rundę.'); return; }
   const st = ROU.bets[k];
   if (st.length >= 8) { say('Na tym polu masz już 8 żetonów.'); return; }
   if (!pay(BET)) return;
   st.push(rouChip(k, st.length, 0xf2d24b, -0.08)); ROU.betRound = R; beep(900, 0.03); netSend({ t: 'rb', k, r: R });
 }
-function rouOther(k, R) { if (!ROU.pads[k] || R !== Math.floor(Date.now() / ROU_MS) || ROU.others.length > 60) return; ROU.others.push(rouChip(k, ROU.others.filter(c => c.userData.k === k).length, 0x3b82f6, 0.1)); ROU.others[ROU.others.length - 1].userData.k = k; }
+function rouOther(k, R) { if (!ROU.pads[k] || R !== Math.floor(netNow() / ROU_MS) || ROU.others.length > 60) return; ROU.others.push(rouChip(k, ROU.others.filter(c => c.userData.k === k).length, 0x3b82f6, 0.1)); ROU.others[ROU.others.length - 1].userData.k = k; }
 function rouSpin() { say('Koło kręci się samo co 30 sekund. Połóż żetony na polach przed zamknięciem zakładów.'); }
 function rouUpdate(dt) {
-  const now = Date.now(), R = Math.floor(now / ROU_MS), ph = now % ROU_MS, idx = rouIdx(R), base = (R % 37) * 0.7;
+  const now = netNow(), R = Math.floor(now / ROU_MS), ph = now % ROU_MS, idx = rouIdx(R), base = (R % 37) * 0.7;
   if (R !== ROU.round) {                                   // nowa runda: sprzątanie żetonów z poprzedniej
     ROU.round = R;
     if (ROU.betRound !== R) for (const key of ['r', 'b', 'z']) { for (const c of ROU.bets[key]) world.remove(c); ROU.bets[key] = []; }
@@ -1936,7 +1987,7 @@ function extrasUpdate(dt, now) {
   hideOv.style.opacity = hiding && !renderer.xr.isPresenting ? '0.6' : '0';
   gsjG.visible = farMesh.visible;
 }
-window.LSJ_DEBUG = { time: v => { if (isAdmin()) timeOverride = v; }, blood: v => { if (isAdmin()) bloodOverride = v; }, look: v => { if (isAdmin()) pitch = v; }, lives: () => lives, state: () => ({ mode, mySeat, myVeh, night: isNight(), ch: CHS.map(c => [c.on, Math.round(c.x), Math.round(c.z)]), veh: VEH.map(v => [v.kind, Math.round(v.x), Math.round(v.z), +v.y.toFixed(1), +hNear(v.x, v.z).toFixed(1)]), rum: [Math.round(rumP.x), Math.round(rumP.z)], kiosks: KIOSKS.length, chk: CHK.length, items: ITEMS.length, pl: [Math.round(PL.x), +PL.y.toFixed(1), Math.round(PL.z)] }) };
+window.LSJ_DEBUG = { time: v => { if (isAdmin()) { timeOverride = v; CLK.hold = performance.now() + 3000; netSend({ t: 'tov', to: timeOverride, bo: bloodOverride }); } }, blood: v => { if (isAdmin()) { bloodOverride = v; CLK.hold = performance.now() + 3000; netSend({ t: 'tov', to: timeOverride, bo: bloodOverride }); } }, look: v => { if (isAdmin()) pitch = v; }, lives: () => lives, state: () => ({ mode, mySeat, myVeh, night: isNight(), ch: CHS.map(c => [c.on, Math.round(c.x), Math.round(c.z)]), veh: VEH.map(v => [v.kind, Math.round(v.x), Math.round(v.z), +v.y.toFixed(1), +hNear(v.x, v.z).toFixed(1)]), rum: [Math.round(rumP.x), Math.round(rumP.z)], kiosks: KIOSKS.length, chk: CHK.length, items: ITEMS.length, pl: [Math.round(PL.x), +PL.y.toFixed(1), Math.round(PL.z)] }) };
 
 // ================= tryb fabularny, życia, kondycja, strach, flary, latarka, admin =================
 const isAdmin = () => myName() === 'Jeffrey Epstein';
@@ -1951,6 +2002,7 @@ function moveSpeed(sprint, dt, base, fast) {
 // ---------- interfejs: tryb, HUD, nakładki ----------
 const mk = (css, parent = document.body) => { const d = document.createElement('div'); d.style.cssText = css; parent.appendChild(d); return d; };
 const vig = mk('position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 30%,rgba(110,0,0,.95) 100%)');
+const cashHud = mk('position:absolute;right:14px;bottom:14px;color:#ffd479;background:rgba(12,22,32,.7);padding:6px 12px;border-radius:10px;font:700 18px system-ui,sans-serif;text-shadow:0 1px 3px #000;pointer-events:none;display:none');
 const hud = mk('position:absolute;left:14px;bottom:14px;color:#fff;font:600 15px system-ui,sans-serif;text-shadow:0 1px 3px #000;pointer-events:none;display:none');
 const deathOv = mk('position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:#fff;font:700 26px system-ui,sans-serif;text-shadow:0 2px 6px #000;background:rgba(40,0,0,.35);text-align:center');
 const deathTxt = mk('', deathOv);
@@ -2073,7 +2125,7 @@ function fxUpdate(dt, now) {
   vig.style.opacity = renderer.xr.isPresenting ? '0' : String(Math.pow(scare, 1.4));
   if ((hudT -= dt) <= 0) {
     hudT = 0.2; const xr = renderer.xr.isPresenting, inGame = mode === 'walk' && !xr;
-    hud.style.display = inGame ? 'block' : 'none';
+    hud.style.display = inGame ? 'block' : 'none'; cashHud.style.display = inGame ? 'block' : 'none'; if (inGame) cashHud.textContent = '💰 ' + credits.toLocaleString('pl-PL');
     if (inGame) hud.innerHTML = (STORY ? '<span style="color:#ff4d4d;font-size:20px">' + '♥'.repeat(Math.max(0, lives)) + '</span><span style="opacity:.3;font-size:20px">' + '♥'.repeat(3 - Math.max(0, lives)) + '</span> &nbsp; ' : '')
       + `<span style="display:inline-block;width:120px;height:8px;background:rgba(255,255,255,.25);border-radius:4px;vertical-align:middle"><span style="display:block;height:8px;border-radius:4px;width:${Math.round(stamina * 120)}px;background:${now < staminaLock ? '#e74c3c' : '#f1c40f'}"></span></span>`
       + (STORY ? ` &nbsp; Części ${bitCount(delivered)}/${NPARTS}` + (carryPart >= 0 ? ` · niesiesz: ${PART_NAMES[carryPart]}` : '') : '');
@@ -2114,13 +2166,13 @@ function partHint(k) {
 
 // ---------- generator: nocą bez prądu nie działają sklepy, kasyno ani lampy ----------
 let genUntil = 0; const GEN_COST = 80, GEN_MS = 300000;
-function powerOn() { return !isNight() || Date.now() < genUntil; }
+function powerOn() { return !isNight() || netNow() < genUntil; }
 kiosk(S.util.x - 5 * Math.cos(0.2) + 8.2 * Math.sin(0.2), S.util.z + 5 * Math.sin(0.2) + 8.2 * Math.cos(0.2), 0.2, 'GENERATOR',
-  () => { const left = genUntil - Date.now(); return [left > 0 ? `Paliwo: ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}` : 'Paliwo: PUSTO', isNight() ? (powerOn() ? 'Prąd: jest' : 'Prąd: BRAK') : 'Dzień: prąd z paneli', `Kasa: ${credits}`]; },
+  () => { const left = genUntil - netNow(); return [left > 0 ? `Paliwo: ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}` : 'Paliwo: PUSTO', isNight() ? (powerOn() ? 'Prąd: jest' : 'Prąd: BRAK') : 'Dzień: prąd z paneli', `Kasa: ${credits}`]; },
   [{ label: `Zatankuj (+5 min) – ${GEN_COST}`, fn: () => {
-    if (genUntil - Date.now() > 600000) { say('Zbiornik jest pełny.'); return; }
+    if (genUntil - netNow() > 600000) { say('Zbiornik jest pełny.'); return; }
     if (credits < GEN_COST) { say(`Za mało kasy – potrzebujesz ${GEN_COST}, masz ${credits}.`); return; }
-    credits -= GEN_COST; saveCredits(); drawAll(); genUntil = Math.max(Date.now(), genUntil) + GEN_MS; say('Generator zatankowany. Prądu wystarczy na 5 minut nocy więcej.'); beep(110, 0.4, 0.06);
+    credits -= GEN_COST; saveCredits(); drawAll(); genUntil = Math.max(netNow(), genUntil) + GEN_MS; say('Generator zatankowany. Prądu wystarczy na 5 minut nocy więcej.'); beep(110, 0.4, 0.06);
   } }], 0xb58900);
 
 // ---------- czat głosowy zbliżeniowy (WebRTC, sygnalizacja przez pokój) ----------
